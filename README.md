@@ -23,21 +23,19 @@ conda activate vk_dashboard
 ```
 - In the R console, run the commands below to install developmental packages not available via Anaconda:
 ```R
-# install.packages("pak")
 pak::pak("ropensci/epubr")
 pak::pak("benmarwick/words2number")
 pak::pak("cttobin/ggthemr")
 ```
 - To deploy the Shiny dashboard, run the commands below in the R console, with the working directory one level above the project:
 ```R
-library(rsconnect)
-deployApp("./stat133-vorkosigan")
+rsconnect::deployApp("./stat133-vorkosigan")
 ```
 
 ## Licensing
 
 The original assets in this repository are split under different licenses to ensure maximum reproducibility of this work and any work derived from it:
 
-- **Code:** All source code is licensed under the [GNU GPL v3 License](LICENSE).
+- **Code:** All source code is licensed under the [GNU GPL v3 License](LICENSE.md).
 
 - **Narrative & Visuals:** All documentation, text, and figures are licensed under [CC BY-SA 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/).
