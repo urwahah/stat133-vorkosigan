@@ -29,33 +29,35 @@ body {
 
 ```{r setup-packages}
 #| context: setup
-
+#| 
 library(tidyverse)
-library(tidytext)
-library(rvest)
-library(epubr) # https://cran.r-project.org/web/packages/epubr/vignettes/epubr.html
-library(english)
-library(words2number)
-library(lexicon)
-library(ggraph)
-library(forcats)
-library(plotly)
-library(igraph)
-library(ggthemr)
+library(tidytext) # text analysis
+library(epubr) # read epub files https://cran.r-project.org/web/packages/epubr/vignettes/epubr.html
+library(english) # convert numbers to words
+library(words2number) # convert words to numbers
+library(igraph) # create node network from dataframe
+library(ggraph) # plot node networks
+library(forcats) # sorting
+library(plotly) # interactive plots
+library(ggthemr) # ggplot themes
 ggthemr("dust")
 set.seed(2017)
 ```
 
 ```{r setup-load}
 #| context: setup
+# load data from epub files
 miles_in_love = epub("data/Miles_in_Love.epub")$data[[1]]
 miles_errant = epub("data/Miles_Errant.epub")$data[[1]]
+
+# the epub files are omnibuses, this isolates the specific books
 acc = miles_in_love[24:44,] |> select(-section, -nword, -nchar)
 bia = miles_errant[4:20,] |> select(-section, -nword, -nchar)
 md = miles_errant[21:54,] |> select(-section, -nword, -nchar)
 
 books = c("BiA", "MD", "ACC")
 book_titles = c("Brothers in Arms", "Mirror Dance", "A Civil Campaign")
+# create pattern to extract chapter numbers from text
 chapter_nums = str_c("chapter ", words(seq(34,1)))
 chapter_nums_pattern = str_c(chapter_nums, collapse = "|")
 ```
@@ -108,7 +110,7 @@ all_bigrams = rbind(
 ```{r setup-sentiment}
 #| context: setup
 afinn = read_csv("data/afinn.csv")
-sentiment_filter = c("bug", "bugs", "fell", "lord", "count", "sir", "admiral", "captain", "countess", "lieutenant")
+sentiment_filter = c("bug", "bugs", "fell", "lord", "count", "sir", "admiral", "captain", "countess", "lieutenant") # these are words assigned sentiments in the lexicon but are neutral words in the books
 sentiment_tokens = all_tokens |> filter(!(word %in% sentiment_filter))
 all_sentiments = inner_join(sentiment_tokens, afinn, by = "word")
 ```
@@ -388,8 +390,9 @@ output$bigram_book <- renderPlotly({
 })
 
 output$bigram_char <- renderPlotly({
-    char = str_c("^", str_to_lower(input$bigram_char))
+    char = str_c("^", str_to_lower(input$bigram_char)) # this creates the pattern to detect (^ to anchor to the start)
     char_filter = str_c(str_to_lower(input$bigram_char), " ", str_to_lower(input$bigram_char))
+    # this is to remove bigrams that are just the name repeated, like "ivan ivan", not sure why these are appearing at all
 
     top_bigrams_char = all_bigrams |> 
         filter(str_detect(bigram, char)) |>
