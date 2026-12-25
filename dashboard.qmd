@@ -1,0 +1,548 @@
+---
+title: "Project 6: Text Analysis"
+author: "Urwa"
+format: 
+    dashboard:
+        scrolling: true
+server: shiny
+---
+<style>
+.tab-pane .sidebar {
+  position: fixed;
+  top: var(--navbar-height, 3.5rem);
+  left: 0;
+  width: 300px;
+  height: calc(100vh - var(--navbar-height, 3.5rem));
+  overflow-y: auto;
+  z-index: 1000;
+}
+.navbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2000; }
+body {
+  padding-top: 3.5rem;
+}
+</style>
+
+```{r setup-packages}
+#| context: setup
+
+library(tidyverse)
+library(tidytext)
+library(rvest)
+library(epubr) # https://cran.r-project.org/web/packages/epubr/vignettes/epubr.html
+library(english)
+library(words2number)
+library(lexicon)
+library(ggraph)
+library(forcats)
+library(plotly)
+library(igraph)
+library(ggthemr)
+ggthemr("dust")
+set.seed(2017)
+```
+
+```{r setup-load}
+#| context: setup
+miles_in_love = epub("data/Miles_in_Love.epub")$data[[1]]
+miles_errant = epub("data/Miles_Errant.epub")$data[[1]]
+acc = miles_in_love[24:44,] |> select(-section, -nword, -nchar)
+bia = miles_errant[4:20,] |> select(-section, -nword, -nchar)
+md = miles_errant[21:54,] |> select(-section, -nword, -nchar)
+
+books = c("BiA", "MD", "ACC")
+book_titles = c("Brothers in Arms", "Mirror Dance", "A Civil Campaign")
+chapter_nums = str_c("chapter ", words(seq(34,1)))
+chapter_nums_pattern = str_c(chapter_nums, collapse = "|")
+```
+
+```{r setup-tokens}
+#| context: setup
+create_tokens = function(tbl) {
+    lowered = mutate(tbl, text = str_to_lower(text))
+
+    unnest_tokens(tbl = lowered, input = text, output = word, drop = F) |>
+    anti_join(stop_words, by = "word") |>
+    mutate(chapter = str_extract(text, chapter_nums_pattern)) |>
+    mutate(chapter = str_extract(chapter, "(?<=\\s).*")) |>
+    mutate(chapter_num = to_number(chapter)) |>
+    select(-text)
+}
+
+acc_tokens = create_tokens(acc)
+md_tokens = create_tokens(md)
+bia_tokens = create_tokens(bia)
+
+all_tokens = rbind(
+    mutate(bia_tokens, "book" = "Brothers in Arms"),
+    mutate(md_tokens, "book" = "Mirror Dance"),
+    mutate(acc_tokens, "book" = "A Civil Campaign")
+)
+```
+
+```{r setup-bigrams}
+#| context: setup
+create_bigrams = function(tbl) {
+    unnest_tokens(tbl = tbl, input = text, output = bigram, token = "ngrams", n = 2) |> 
+    mutate(word1 = str_extract(bigram, "^\\w+"),
+         word2 = str_extract(bigram, "\\w+$")) |> 
+    filter(!(word1 %in% stop_words$word),
+         !(word2 %in% stop_words$word))
+}
+
+acc_bigrams = create_bigrams(acc)
+md_bigrams = create_bigrams(md)
+bia_bigrams = create_bigrams(bia)
+
+all_bigrams = rbind(
+    mutate(bia_bigrams, "book" = "Brothers in Arms"),
+    mutate(md_bigrams, "book" = "Mirror Dance"),
+    mutate(acc_bigrams, "book" = "A Civil Campaign")
+)
+```
+
+```{r setup-sentiment}
+#| context: setup
+afinn = read_csv("data/afinn.csv")
+sentiment_filter = c("bug", "bugs", "fell", "lord", "count", "sir", "admiral", "captain", "countess", "lieutenant")
+sentiment_tokens = all_tokens |> filter(!(word %in% sentiment_filter))
+all_sentiments = inner_join(sentiment_tokens, afinn, by = "word")
+```
+
+```{r setup-tf-idf}
+#| context: setup
+all_books = rbind(
+    mutate(bia, "book" = "Brothers in Arms"),
+    mutate(md, "book" = "Mirror Dance"),
+    mutate(acc, "book" = "A Civil Campaign")
+)
+
+book_words = all_books |> 
+    unnest_tokens(input = text, output = word, drop = F) |>
+    select(-text) |>
+    count(book, word, name = "count", sort = TRUE)
+
+total_words = book_words |>
+    group_by(book) |>
+    summarize(total = sum(count))
+
+book_words = left_join(book_words, total_words)
+book_tf_idf = book_words |> bind_tf_idf(word, book, count)
+
+freq_by_rank = book_words |>
+  group_by(book) |>
+  mutate(rank = row_number(), 
+         term_frequency = count/total) |>
+  ungroup()
+rank_subset = freq_by_rank |> filter(rank > 10, rank < 2000)
+fit = lm(log10(term_frequency) ~ log10(rank), data = rank_subset)
+```
+
+# Tokens
+
+## {.sidebar width="300px"}
+
+This tab shows the most common words ("tokens") appearing in each book, ignoring stop words (common words like articles, prepositions, etc.)
+
+``` {r input-token-book}
+selectInput(
+    inputId = 'token_book',
+    label = 'Overall Token Frequency',
+    choices = c("All 3 books", "Brothers in Arms", "Mirror Dance", "A Civil Campaign"),
+    selected = 'All',
+    multiple = F
+)
+```
+
+``` {r input-token-chp}
+selectInput(
+    inputId = 'token_chp',
+    label = 'Token Frequency by Chapter',
+    choices = c("Brothers in Arms", "Mirror Dance", "A Civil Campaign"),
+    selected = 'A Civil Campaign',
+    multiple = F
+)
+```
+
+## Row {.flow}
+
+```{r output-token-book}
+# output: tokens frequency
+plotlyOutput(outputId = "token_book")
+```
+
+```{r output-token-chp}
+# output: tokens frequency by chapter
+plotlyOutput(outputId = "token_chp")
+```
+
+# Bigrams
+
+## {.sidebar width="300px"}
+
+This tab shows the most common bigrams (sets of 2 consecutive words) appearing in each book. Bigrams containing stop words are ignored.
+
+``` {r input-bigram-book}
+selectInput(
+    inputId = 'bigram_book',
+    label = 'Overall Bigram Frequency',
+    choices = c("All 3 books", "Brothers in Arms", "Mirror Dance", "A Civil Campaign"),
+    selected = 'All',
+    multiple = F
+)
+```
+
+``` {r input-bigram-char}
+selectInput(
+    inputId = 'bigram_char',
+    label = 'Bigrams by Character',
+    choices = c("Miles", "Mark", "Ivan", "Ekaterin", "Kareen", "Galeni"),
+    selected = 'Miles',
+    multiple = F
+)
+```
+
+## Row {.flow}
+
+```{r output-bigram-book}
+# output: bigrams frequency
+plotlyOutput(outputId = "bigram_book")
+```
+
+```{r output-bigram-char}
+# output: bigrams frequency by character
+plotlyOutput(outputId = "bigram_char")
+```
+
+```{r output-bigram-graph}
+# output: bigrams relationships
+plotOutput(outputId = "bigram_graph")
+```
+
+# Sentiments
+
+## {.sidebar width="300px"}
+
+This tab analyses the book tokens using the [AFINN](http://corpustext.com/reference/sentiment_afinn.html) sentiment lexicon. Words are scored on a scale of 5 (most positive) to -5 (most negative).
+
+``` {r input-sentiment-type}
+selectInput(
+    inputId = 'sentiment_type',
+    label = 'Filter Overall Sentiment Frequency plots',
+    choices = c("All sentiments", "Positive only", "Negative only"),
+    selected = 'All',
+    multiple = F
+)
+```
+
+``` {r input-sentiment-book}
+selectInput(
+    inputId = 'sentiment_book',
+    label = 'Overall Sentiment Frequency by Book',
+    choices = c("Brothers in Arms", "Mirror Dance", "A Civil Campaign"),
+    selected = 'All',
+    multiple = F
+)
+```
+
+``` {r input-sentiment-chp}
+selectInput(
+    inputId = 'sentiment_chp',
+    label = 'Sentiment Frequency by Chapter',
+    choices = c("Brothers in Arms", "Mirror Dance", "A Civil Campaign"),
+    selected = 'A Civil Campaign',
+    multiple = F
+)
+```
+
+``` {r input-sentiment-chp-split}
+# describe this better
+radioButtons(
+    inputId = 'sentiment_chp_split',
+    label = 'Split Sentiment Frequency by Chapter',
+    choices = c("Total Score", "Separate Pos/Neg Score"),
+    selected = "Total Score",
+    inline = T
+)
+```
+
+## Row {.flow}
+
+```{r output-sentiment-all}
+# output: sentiments frequency
+plotlyOutput(outputId = "sentiment_all")
+```
+
+```{r output-sentiment-book}
+# output: sentiments frequency by book
+plotlyOutput(outputId = "sentiment_book")
+```
+
+```{r output-sentiment-chp}
+# output: sentiments frequency by chapter
+plotlyOutput(outputId = "sentiment_chp")
+```
+
+# tf-idf
+
+## {.sidebar width="300px"}
+
+A basic term frequency and inverse document frequency [(tf-idf)](https://en.wikipedia.org/wiki/Tf%E2%80%93idf) analysis is shown here. Term frequency refers to the number of times a word appears in a book divided by the total number of terms (words) in that book.
+
+The first plot illustrates how there are very few words with high frequency - the majority of words occur rarely.
+
+The second plot shows how the books conform to [Zipf's law](https://en.wikipedia.org/wiki/Zipf's_law), which states that the frequency of a word is inversely proportional to its rank (rank is the position of the word in a list sorted by the number of times each word appears). The deviation from the power law (indicated by the dashed line) at low rank implies that the books use a lower percentage of the most common words than typical collections of language.
+
+The last plot shows words with high frequency in only one book compared to the full 3-book dataset.
+
+## Row {.flow}
+
+```{r output-tf}
+# output: term frequency distribution
+plotlyOutput(outputId = "tf")
+```
+
+```{r output-zipf}
+# output: zipf's law
+plotlyOutput(outputId = "zipf")
+```
+
+```{r output-tf-idf}
+# output: tf-idf
+plotlyOutput(outputId = "tf_idf")
+```
+
+```{r server}
+#| context: server
+
+## tab 1 graphics
+output$token_book <- renderPlotly({
+    top_tokens = all_tokens |> count(word, name = "count", sort = TRUE) |> slice(1:15)
+
+    if (input$token_book == "All 3 books") {
+        dat = all_tokens |> 
+            filter(word %in% top_tokens$word) |>
+            group_by(book) |> 
+            count(word, name = "count", sort = TRUE)
+    } else {
+        dat = all_tokens |> 
+            filter(book == input$token_book) |>
+            count(word, name = "count", sort = TRUE) |> 
+            slice(1:15)
+    }
+    
+    plot = ggplot(dat, aes(x = count, y = reorder(word, count, FUN = sum))) +
+        labs(x = "Frequency", y = "Word", title = str_c("Overall Token Frequency - ", input$token_book))
+
+    if (input$token_book == "All 3 books") {
+        plot + geom_col(aes(fill = book)) + labs(fill = "Book")
+    } else {
+        plot + geom_col()
+    }
+})
+
+output$token_chp <- renderPlotly({
+    tokens = all_tokens |> filter(book == input$token_chp) 
+    top_tokens = tokens |> count(word, name = "count", sort = TRUE) |> slice(1:8)
+    chp_tokens = tokens |> 
+        filter(word %in% top_tokens$word) |>
+        group_by(chapter_num) |>
+        count(word, name = "count") |>
+        arrange(word)
+    chp_tokens$total_count = ave(chp_tokens$count, chp_tokens$word, FUN = cumsum)
+
+    ggplot(chp_tokens, aes(x = chapter_num, y = total_count, color = word)) +
+        geom_line() +
+        labs(x = "Chapter", y = "Frequency", color = "Token", title = str_c("Cumulative Token Frequency by Chapter - ", input$token_chp)) +
+        scale_x_continuous(breaks=seq(1,50))
+})
+
+## tab 2 graphics
+output$bigram_book <- renderPlotly({
+    top_bigrams = all_bigrams |> count(bigram, name = "count", sort = TRUE) |> slice(1:15)
+
+    if (input$bigram_book == "All 3 books") {
+        dat = all_bigrams |> 
+            filter(bigram %in% top_bigrams$bigram) |>
+            group_by(book) |> 
+            count(bigram, name = "count", sort = TRUE)
+    } else {
+        dat = all_bigrams |> 
+            filter(book == input$bigram_book) |>
+            count(bigram, name = "count", sort = TRUE) |> 
+            slice(1:15)
+    }
+    
+    plot = ggplot(dat, aes(x = count, y = reorder(bigram, count, FUN = sum))) +
+        labs(x = "Frequency", y = "Bigram", title = str_c("Overall Bigram Frequency - ", input$bigram_book))
+
+    if (input$bigram_book == "All 3 books") {
+        plot + geom_col(aes(fill = book)) + labs(fill = "Book")
+    } else {
+        plot + geom_col()
+    }
+})
+
+output$bigram_char <- renderPlotly({
+    char = str_c("^", str_to_lower(input$bigram_char))
+    char_filter = str_c(str_to_lower(input$bigram_char), " ", str_to_lower(input$bigram_char))
+
+    top_bigrams_char = all_bigrams |> 
+        filter(str_detect(bigram, char)) |>
+        count(bigram, name = "count", sort = TRUE) |> 
+        slice(1:15)
+
+    dat = all_bigrams |>
+        filter(bigram %in% top_bigrams_char$bigram) |>
+        filter(bigram != char_filter) |>
+        group_by(book) |>
+        count(bigram, name = "count", sort = TRUE)
+
+    ggplot(dat, aes(x = count, y = reorder(bigram, count, FUN=sum), fill = book)) +
+        geom_col() +
+        labs(x = "Frequency", y = "Bigram", fill = "Book", title = str_c(input$bigram_char, " Bigrams"))
+})
+
+output$bigram_graph <- renderPlot({
+    bigram_counts = all_bigrams |> 
+        count(word1, word2, name = "count", sort = TRUE)
+    bigram_graph = bigram_counts |>
+        filter(count > 20) |>
+        graph_from_data_frame()
+
+    ggraph(bigram_graph, layout = "kk") +
+        geom_edge_link(aes(edge_alpha = count), show.legend = FALSE,
+                    end_cap = circle(.07, 'inches')) +
+        geom_node_label(aes(label = name)) +
+        labs(title = "Bigram Network - All 3 books", subtitle = "Relationships between bigrams that appear more than 20 times")
+})
+
+## tab 3 graphics
+sentiments_palette = reactive({
+    pal = list(
+        scale = "RdBu",
+        vals = c(-5, 5),
+        dir = 1
+    )
+    if (input$sentiment_type == "Positive only") {
+        pal$scale = "Blues"
+        pal$vals = c(0, 5)
+    } else if (input$sentiment_type == "Negative only") {
+        pal$scale = "Reds"
+        pal$vals = c(-5, 0)
+        pal$dir = -1
+    } 
+    pal
+})
+
+output$sentiment_all <- renderPlotly({
+    dat = all_sentiments |>
+        group_by(book) |>
+        count(word, value, name = "count", sort = TRUE)
+
+    if (input$sentiment_type == "Positive only") {
+        dat = dat |> filter(value > 0)
+    } else if (input$sentiment_type == "Negative only") {
+        dat = dat |> filter(value < 0)
+    } 
+
+    dat |> slice(1:10) |>
+        ggplot(aes(x = count, y = reorder(word, count, FUN = sum), fill = value)) +
+        geom_col() +
+        scale_fill_distiller(palette = sentiments_palette()$scale, limits = sentiments_palette()$vals, direction = sentiments_palette()$dir) +
+        labs(x = "Frequency", y = "Word", fill = "Score", title = "Overall Sentiment Frequency - All 3 books") +
+        facet_wrap(~book)
+})
+
+output$sentiment_book <- renderPlotly({  
+    dat = all_sentiments |> 
+        filter(book == input$sentiment_book) |>
+        count(word, value, name = "count", sort = TRUE)
+
+    if (input$sentiment_type == "Positive only") {
+        dat = dat |> filter(value > 0)
+    } else if (input$sentiment_type == "Negative only") {
+        dat = dat |> filter(value < 0)
+    } 
+
+    dat |> slice(1:15) |>
+        ggplot(aes(x = count, y = reorder(word, count), fill = value)) +
+        geom_col() +
+        scale_fill_distiller(palette = sentiments_palette()$scale, limits = sentiments_palette()$vals, direction = sentiments_palette()$dir) +
+        labs(x = "Frequency", y = "Word", fill = "Score", title = str_c("Overall Sentiment Frequency - ", input$sentiment_book))
+})
+
+output$sentiment_chp <- renderPlotly({
+    tokens = sentiment_tokens |> filter(book == input$sentiment_chp) 
+    tokens_chp = tokens |> count(word, chapter_num, name = "count", sort = TRUE)
+    sentiments_chp = inner_join(tokens_chp, afinn, by = "word")
+
+    if (input$sentiment_chp_split == "Total Score") {
+        chp_scores = sentiments_chp |> 
+            mutate(score = count*value) |>
+            group_by(chapter_num) |> 
+            summarise(score = sum(score)) |>
+            mutate(sentiment = case_when(
+                score >= 0 ~ "positive",
+                score < 0 ~ "negative"))
+    } else {
+        chp_scores = sentiments_chp |> 
+            mutate(score = count*value,
+                pos_score = ifelse(value > 0, score, 0),
+                neg_score = ifelse(value < 0, score, 0)) |>
+            group_by(chapter_num) |> 
+            summarise(positive = sum(pos_score), negative = sum(neg_score)) |>
+            pivot_longer(
+                cols = c(positive, negative),
+                names_to = "sentiment",
+                values_to = "score"
+            )
+    }
+
+    ggplot(chp_scores, aes(x = chapter_num, y = score, fill = sentiment)) +
+        geom_col() +
+        scale_fill_manual(values = c("#bd3534", "#3372b3")) +
+        labs(x = "Chapter", y = "Sentiment Score", fill = "Sentiment", title = str_c("Sentiment Score by Chapter - ", input$sentiment_chp)) +
+        scale_x_continuous(breaks=seq(1,50))
+})
+
+## tab 4 graphics
+output$tf <- renderPlotly({
+    plot = book_words |>
+    ggplot(aes(count/total, fill = book)) +
+        geom_histogram(show.legend = FALSE) +
+        xlim(NA, 0.0009) +
+        facet_wrap(~book, scales = "free_y") +
+        labs(x = "Term frequency", y = "Number of terms", title = "Term Frequency Distribution") 
+
+    ggplotly(plot) |> layout(showlegend = FALSE)
+})
+
+output$zipf <- renderPlotly({
+    freq_by_rank |>
+    ggplot(aes(rank, term_frequency, color = book)) + 
+        geom_abline(intercept = fit$coefficients[1], slope = fit$coefficients[2], color = "gray50", linetype = 2) +
+        geom_line(linewidth = 1.1, alpha = 0.8) + 
+        scale_x_log10() +
+        scale_y_log10() +
+        labs(x = "Rank", y = "Term frequency", color = "Book", title = "Zipf's Law") 
+})
+
+output$tf_idf <- renderPlotly({
+    plot = book_tf_idf |>
+        group_by(book) |>
+        slice_max(tf_idf, n = 15) |>
+        ungroup() |>
+        ggplot(aes(tf_idf, fct_reorder(word, tf_idf), fill = book)) +
+            geom_col(show.legend = FALSE) +
+            facet_wrap(~book, scales = "free") +
+            labs(x = "Term frequency–inverse document frequency (tf-idf)", y = NULL, title = "Term Importance by Book")
+    
+    ggplotly(plot) |> layout(showlegend = FALSE)
+})
+```
+
